@@ -1,0 +1,250 @@
+name: Build
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/example/nowplaying app/src/main/res/layout app/src/main/res/layout-land app/src/main/res/values
+          cat > app/build.gradle.kts <<'EOF'
+          plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+          android {
+              namespace = "com.example.nowplaying"
+              compileSdk = 34
+              defaultConfig { applicationId = "com.example.nowplaying"; minSdk = 31; targetSdk = 34; versionCode = 1; versionName = "1.0" }
+              compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="Now Playing" android:theme="@style/Theme.Now">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".MediaListener" android:exported="true"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                      <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/example/nowplaying/MainActivity.kt <<'EOF'
+          package com.example.nowplaying
+
+          import android.app.Activity
+          import android.content.ComponentName
+          import android.content.Intent
+          import android.graphics.Bitmap
+          import android.graphics.Outline
+          import android.graphics.RenderEffect
+          import android.graphics.Shader
+          import android.media.MediaMetadata
+          import android.media.session.MediaController
+          import android.media.session.MediaSessionManager
+          import android.media.session.PlaybackState
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.provider.Settings
+          import android.view.View
+          import android.view.ViewOutlineProvider
+          import android.view.WindowManager
+          import android.widget.ImageView
+          import android.widget.ProgressBar
+          import android.widget.TextView
+          import androidx.core.app.NotificationManagerCompat
+
+          class MainActivity : Activity() {
+              private lateinit var msm: MediaSessionManager
+              private lateinit var listener: ComponentName
+              private var controller: MediaController? = null
+              private var duration = 0L
+              private val handler = Handler(Looper.getMainLooper())
+
+              private lateinit var bg: ImageView
+              private lateinit var cover: ImageView
+              private lateinit var title: TextView
+              private lateinit var artist: TextView
+              private lateinit var bar: ProgressBar
+              private lateinit var elapsed: TextView
+              private lateinit var remaining: TextView
+              private lateinit var hint: TextView
+
+              private val cb = object : MediaController.Callback() {
+                  override fun onMetadataChanged(metadata: MediaMetadata?) = showMeta(metadata)
+              }
+              private val sessionsChanged = MediaSessionManager.OnActiveSessionsChangedListener { pick(it) }
+
+              private val tick = object : Runnable {
+                  override fun run() { updateProgress(); handler.postDelayed(this, 500) }
+              }
+
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  setContentView(R.layout.activity_main)
+                  bg = findViewById(R.id.bg); cover = findViewById(R.id.cover)
+                  title = findViewById(R.id.title); artist = findViewById(R.id.artist)
+                  bar = findViewById(R.id.bar); elapsed = findViewById(R.id.elapsed)
+                  remaining = findViewById(R.id.remaining); hint = findViewById(R.id.hint)
+                  msm = getSystemService(MEDIA_SESSION_SERVICE) as MediaSessionManager
+                  listener = ComponentName(this, MediaListener::class.java)
+
+                  cover.outlineProvider = object : ViewOutlineProvider() {
+                      override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, v.width * 0.05f)
+                  }
+                  cover.clipToOutline = true
+                  cover.post {
+                      val lp = cover.layoutParams as android.widget.LinearLayout.LayoutParams
+                      if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
+                          lp.weight = 0f; lp.width = cover.height
+                      } else lp.height = cover.width
+                      cover.layoutParams = lp
+                  }
+                  bg.setRenderEffect(RenderEffect.createBlurEffect(90f, 90f, Shader.TileMode.CLAMP))
+                  bg.scaleX = 1.4f; bg.scaleY = 1.4f
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  if (!NotificationManagerCompat.getEnabledListenerPackageNames(this).contains(packageName)) {
+                      hint.visibility = View.VISIBLE
+                      hint.setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                      return
+                  }
+                  hint.visibility = View.GONE
+                  msm.addOnActiveSessionsChangedListener(sessionsChanged, listener)
+                  pick(msm.getActiveSessions(listener))
+                  handler.post(tick)
+              }
+
+              override fun onPause() {
+                  super.onPause()
+                  handler.removeCallbacks(tick)
+                  runCatching { msm.removeOnActiveSessionsChangedListener(sessionsChanged) }
+                  controller?.unregisterCallback(cb); controller = null
+              }
+
+              private fun pick(list: List<MediaController>?) {
+                  val c = list?.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: list?.firstOrNull()
+                  if (c?.sessionToken != controller?.sessionToken) {
+                      controller?.unregisterCallback(cb); controller = c; c?.registerCallback(cb)
+                  }
+                  showMeta(c?.metadata)
+              }
+
+              private fun showMeta(m: MediaMetadata?) {
+                  title.text = m?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Nothing playing"
+                  artist.text = m?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: ""
+                  duration = m?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+                  val art: Bitmap? = m?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                      ?: m?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                      ?: m?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+                  cover.setImageBitmap(art); bg.setImageBitmap(art)
+                  updateProgress()
+              }
+
+              private fun updateProgress() {
+                  val s = controller?.playbackState
+                  var pos = s?.position ?: 0L
+                  if (s != null && s.state == PlaybackState.STATE_PLAYING)
+                      pos += ((SystemClock.elapsedRealtime() - s.lastPositionUpdateTime) * s.playbackSpeed).toLong()
+                  if (duration > 0) pos = pos.coerceIn(0, duration)
+                  bar.progress = if (duration > 0) (pos * 1000 / duration).toInt() else 0
+                  elapsed.text = fmt(pos)
+                  remaining.text = if (duration > 0) "-" + fmt(duration - pos) else ""
+              }
+
+              private fun fmt(ms: Long): String { val t = ms / 1000; return "%d:%02d".format(t / 60, t % 60) }
+          }
+          EOF
+          cat > app/src/main/java/com/example/nowplaying/MediaListener.kt <<'EOF'
+          package com.example.nowplaying
+          import android.service.notification.NotificationListenerService
+          class MediaListener : NotificationListenerService()
+          EOF
+          cat > app/src/main/res/layout-land/activity_main.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:background="#000000">
+              <ImageView android:id="@+id/bg" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="centerCrop"/>
+              <View android:layout_width="match_parent" android:layout_height="match_parent" android:background="#55D8F0FF"/>
+              <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal" android:gravity="center_vertical" android:padding="32dp">
+                  <ImageView android:id="@+id/cover" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="0.8" android:scaleType="centerCrop" android:elevation="16dp"/>
+                  <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1.2" android:orientation="vertical" android:layout_marginStart="40dp">
+                      <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" android:maxLines="2" android:ellipsize="end"/>
+                      <TextView android:id="@+id/artist" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#E6F4FF" android:textSize="16sp" android:maxLines="1" android:layout_marginTop="2dp"/>
+                      <ProgressBar android:id="@+id/bar" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="4dp" android:layout_marginTop="24dp" android:max="1000" android:progressTint="#FFFFFF" android:progressBackgroundTint="#66FFFFFF"/>
+                      <RelativeLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp">
+                          <TextView android:id="@+id/elapsed" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="12sp"/>
+                          <TextView android:id="@+id/remaining" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_alignParentEnd="true" android:textColor="#FFFFFF" android:textSize="12sp"/>
+                      </RelativeLayout>
+                  </LinearLayout>
+              </LinearLayout>
+              <TextView android:id="@+id/hint" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_margin="32dp" android:padding="12dp" android:visibility="gone" android:textColor="#FFFFFF" android:text="Tap to allow notification access, then enable Now Playing"/>
+          </FrameLayout>
+          EOF
+          cat > app/src/main/res/layout/activity_main.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:background="#000000">
+              <ImageView android:id="@+id/bg" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="centerCrop"/>
+              <View android:layout_width="match_parent" android:layout_height="match_parent" android:background="#55D8F0FF"/>
+              <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="center" android:orientation="vertical" android:paddingStart="32dp" android:paddingEnd="32dp">
+                  <ImageView android:id="@+id/cover" android:layout_width="match_parent" android:layout_height="0dp" android:adjustViewBounds="true" android:scaleType="centerCrop" android:elevation="16dp"/>
+                  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:layout_marginTop="28dp">
+                      <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" android:maxLines="2" android:ellipsize="end"/>
+                      <TextView android:id="@+id/artist" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="#E6F4FF" android:textSize="16sp" android:maxLines="1" android:layout_marginTop="2dp"/>
+                      <ProgressBar android:id="@+id/bar" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="4dp" android:layout_marginTop="24dp" android:max="1000" android:progressTint="#FFFFFF" android:progressBackgroundTint="#66FFFFFF"/>
+                      <RelativeLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp">
+                          <TextView android:id="@+id/elapsed" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="12sp"/>
+                          <TextView android:id="@+id/remaining" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_alignParentEnd="true" android:textColor="#FFFFFF" android:textSize="12sp"/>
+                      </RelativeLayout>
+                  </LinearLayout>
+              </LinearLayout>
+              <TextView android:id="@+id/hint" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_margin="32dp" android:padding="12dp" android:visibility="gone" android:textColor="#FFFFFF" android:text="Tap to allow notification access, then enable Now Playing"/>
+          </FrameLayout>
+          EOF
+          cat > app/src/main/res/values/styles.xml <<'EOF'
+          <resources>
+              <style name="Theme.Now" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <item name="android:windowBackground">@android:color/black</item>
+                  <item name="android:statusBarColor">@android:color/transparent</item>
+                  <item name="android:navigationBarColor">@android:color/transparent</item>
+              </style>
+          </resources>
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g
+          EOF
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "NowPlaying"
+          include(":app")
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NowPlaying-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
