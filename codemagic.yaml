@@ -44,6 +44,8 @@ workflows:
           import android.content.ComponentName
           import android.content.Intent
           import android.graphics.Bitmap
+          import android.graphics.ColorMatrix
+          import android.graphics.ColorMatrixColorFilter
           import android.graphics.Outline
           import android.graphics.RenderEffect
           import android.graphics.Shader
@@ -58,7 +60,10 @@ workflows:
           import android.provider.Settings
           import android.view.View
           import android.view.ViewOutlineProvider
+          import android.view.WindowInsets
+          import android.view.WindowInsetsController
           import android.view.WindowManager
+          import android.widget.ImageButton
           import android.widget.ImageView
           import android.widget.ProgressBar
           import android.widget.TextView
@@ -78,6 +83,7 @@ workflows:
               private lateinit var elapsed: TextView
               private lateinit var remaining: TextView
               private lateinit var hint: TextView
+              private lateinit var playBtn: ImageButton
 
               private val cb = object : MediaController.Callback() {
                   override fun onMetadataChanged(metadata: MediaMetadata?) = showMeta(metadata)
@@ -92,10 +98,18 @@ workflows:
                   super.onCreate(b)
                   window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                   setContentView(R.layout.activity_main)
+                  goImmersive()
                   bg = findViewById(R.id.bg); cover = findViewById(R.id.cover)
                   title = findViewById(R.id.title); artist = findViewById(R.id.artist)
                   bar = findViewById(R.id.bar); elapsed = findViewById(R.id.elapsed)
                   remaining = findViewById(R.id.remaining); hint = findViewById(R.id.hint)
+                  playBtn = findViewById(R.id.play)
+                  findViewById<ImageButton>(R.id.prev).setOnClickListener { controller?.transportControls?.skipToPrevious() }
+                  findViewById<ImageButton>(R.id.next).setOnClickListener { controller?.transportControls?.skipToNext() }
+                  playBtn.setOnClickListener {
+                      val c = controller ?: return@setOnClickListener
+                      if (c.playbackState?.state == PlaybackState.STATE_PLAYING) c.transportControls.pause() else c.transportControls.play()
+                  }
                   msm = getSystemService(MEDIA_SESSION_SERVICE) as MediaSessionManager
                   listener = ComponentName(this, MediaListener::class.java)
 
@@ -110,8 +124,26 @@ workflows:
                       } else lp.height = cover.width
                       cover.layoutParams = lp
                   }
-                  bg.setRenderEffect(RenderEffect.createBlurEffect(90f, 90f, Shader.TileMode.CLAMP))
+                  bg.setRenderEffect(RenderEffect.createBlurEffect(80f, 80f, Shader.TileMode.CLAMP))
                   bg.scaleX = 1.4f; bg.scaleY = 1.4f
+                  val sat = ColorMatrix(); sat.setSaturation(1.5f)
+                  bg.colorFilter = ColorMatrixColorFilter(sat)
+              }
+
+              private fun goImmersive() {
+                  window.setDecorFitsSystemWindows(false)
+                  val lp = window.attributes
+                  lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                  window.attributes = lp
+                  window.insetsController?.let {
+                      it.hide(WindowInsets.Type.systemBars())
+                      it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                  }
+              }
+
+              override fun onWindowFocusChanged(hasFocus: Boolean) {
+                  super.onWindowFocusChanged(hasFocus)
+                  if (hasFocus) goImmersive()
               }
 
               override fun onResume() {
@@ -162,6 +194,7 @@ workflows:
                   if (duration > 0) pos = pos.coerceIn(0, duration)
                   bar.progress = if (duration > 0) (pos * 1000 / duration).toInt() else 0
                   elapsed.text = fmt(pos)
+                  playBtn.setImageResource(if (s?.state == PlaybackState.STATE_PLAYING) R.drawable.ic_pause else R.drawable.ic_play)
                   remaining.text = if (duration > 0) "-" + fmt(duration - pos) else ""
               }
 
@@ -174,12 +207,28 @@ workflows:
           import android.service.notification.NotificationListenerService
           class MediaListener : NotificationListenerService()
           EOF
+          mkdir -p $(dirname app/src/main/res/drawable/ic_next.xml)
+          cat > app/src/main/res/drawable/ic_next.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFF" android:pathData="M6,18l8.5,-6L6,6v12zM16,6v12h2V6h-2z"/></vector>
+          EOF
+          mkdir -p $(dirname app/src/main/res/drawable/ic_pause.xml)
+          cat > app/src/main/res/drawable/ic_pause.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFF" android:pathData="M6,19h4V5H6v14zM14,5v14h4V5h-4z"/></vector>
+          EOF
+          mkdir -p $(dirname app/src/main/res/drawable/ic_play.xml)
+          cat > app/src/main/res/drawable/ic_play.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFF" android:pathData="M8,5v14l11,-7z"/></vector>
+          EOF
+          mkdir -p $(dirname app/src/main/res/drawable/ic_prev.xml)
+          cat > app/src/main/res/drawable/ic_prev.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFF" android:pathData="M6,6h2v12H6zM9.5,12l8.5,6V6z"/></vector>
+          EOF
           mkdir -p $(dirname app/src/main/res/layout-land/activity_main.xml)
           cat > app/src/main/res/layout-land/activity_main.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:background="#000000">
               <ImageView android:id="@+id/bg" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="centerCrop"/>
-              <View android:layout_width="match_parent" android:layout_height="match_parent" android:background="#55D8F0FF"/>
+              <View android:layout_width="match_parent" android:layout_height="match_parent" android:background="#7006101C"/>
               <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal" android:gravity="center_vertical" android:padding="32dp">
                   <ImageView android:id="@+id/cover" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="0.8" android:scaleType="centerCrop" android:elevation="16dp"/>
                   <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1.2" android:orientation="vertical" android:layout_marginStart="40dp">
@@ -190,6 +239,11 @@ workflows:
                           <TextView android:id="@+id/elapsed" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="12sp"/>
                           <TextView android:id="@+id/remaining" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_alignParentEnd="true" android:textColor="#FFFFFF" android:textSize="12sp"/>
                       </RelativeLayout>
+                      <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center" android:layout_marginTop="20dp">
+                          <ImageButton android:id="@+id/prev" android:layout_width="56dp" android:layout_height="56dp" android:padding="12dp" android:scaleType="fitCenter" android:background="@android:color/transparent" android:src="@drawable/ic_prev" android:contentDescription="Previous"/>
+                          <ImageButton android:id="@+id/play" android:layout_width="72dp" android:layout_height="72dp" android:layout_marginStart="16dp" android:layout_marginEnd="16dp" android:padding="10dp" android:scaleType="fitCenter" android:background="@android:color/transparent" android:src="@drawable/ic_play" android:contentDescription="Play or pause"/>
+                          <ImageButton android:id="@+id/next" android:layout_width="56dp" android:layout_height="56dp" android:padding="12dp" android:scaleType="fitCenter" android:background="@android:color/transparent" android:src="@drawable/ic_next" android:contentDescription="Next"/>
+                      </LinearLayout>
                   </LinearLayout>
               </LinearLayout>
               <TextView android:id="@+id/hint" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_margin="32dp" android:padding="12dp" android:visibility="gone" android:textColor="#FFFFFF" android:text="Tap to allow notification access, then enable Now Playing"/>
@@ -200,7 +254,7 @@ workflows:
           <?xml version="1.0" encoding="utf-8"?>
           <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:background="#000000">
               <ImageView android:id="@+id/bg" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="centerCrop"/>
-              <View android:layout_width="match_parent" android:layout_height="match_parent" android:background="#55D8F0FF"/>
+              <View android:layout_width="match_parent" android:layout_height="match_parent" android:background="#7006101C"/>
               <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="center" android:orientation="vertical" android:paddingStart="32dp" android:paddingEnd="32dp">
                   <ImageView android:id="@+id/cover" android:layout_width="match_parent" android:layout_height="0dp" android:adjustViewBounds="true" android:scaleType="centerCrop" android:elevation="16dp"/>
                   <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:layout_marginTop="28dp">
@@ -211,6 +265,11 @@ workflows:
                           <TextView android:id="@+id/elapsed" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#FFFFFF" android:textSize="12sp"/>
                           <TextView android:id="@+id/remaining" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_alignParentEnd="true" android:textColor="#FFFFFF" android:textSize="12sp"/>
                       </RelativeLayout>
+                      <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center" android:layout_marginTop="20dp">
+                          <ImageButton android:id="@+id/prev" android:layout_width="56dp" android:layout_height="56dp" android:padding="12dp" android:scaleType="fitCenter" android:background="@android:color/transparent" android:src="@drawable/ic_prev" android:contentDescription="Previous"/>
+                          <ImageButton android:id="@+id/play" android:layout_width="72dp" android:layout_height="72dp" android:layout_marginStart="16dp" android:layout_marginEnd="16dp" android:padding="10dp" android:scaleType="fitCenter" android:background="@android:color/transparent" android:src="@drawable/ic_play" android:contentDescription="Play or pause"/>
+                          <ImageButton android:id="@+id/next" android:layout_width="56dp" android:layout_height="56dp" android:padding="12dp" android:scaleType="fitCenter" android:background="@android:color/transparent" android:src="@drawable/ic_next" android:contentDescription="Next"/>
+                      </LinearLayout>
                   </LinearLayout>
               </LinearLayout>
               <TextView android:id="@+id/hint" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="bottom|center_horizontal" android:layout_margin="32dp" android:padding="12dp" android:visibility="gone" android:textColor="#FFFFFF" android:text="Tap to allow notification access, then enable Now Playing"/>
