@@ -62,7 +62,6 @@ workflows:
           import android.widget.ImageView
           import android.widget.ProgressBar
           import android.widget.TextView
-          import androidx.core.app.NotificationManagerCompat
 
           class MainActivity : Activity() {
               private lateinit var msm: MediaSessionManager
@@ -117,7 +116,8 @@ workflows:
 
               override fun onResume() {
                   super.onResume()
-                  if (!NotificationManagerCompat.getEnabledListenerPackageNames(this).contains(packageName)) {
+                  val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")?.contains(packageName) == true
+                  if (!enabled) {
                       hint.visibility = View.VISIBLE
                       hint.setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
                       return
