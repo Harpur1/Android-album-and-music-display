@@ -17,6 +17,7 @@ jobs:
           mkdir -p app/src/main/java/com/example/nowplaying app/src/main/res/layout app/src/main/res/layout-land app/src/main/res/values
           cat > app/build.gradle.kts <<'EOF'
           plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+          dependencies { implementation("androidx.core:core-ktx:1.13.1") }
           android {
               namespace = "com.example.nowplaying"
               compileSdk = 34
